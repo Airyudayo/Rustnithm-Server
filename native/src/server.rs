@@ -23,7 +23,6 @@ pub struct SensorServer {
     pub target_client_addr: Arc<Mutex<Option<SocketAddr>>>,
     pub socket: Arc<Mutex<Option<UdpSocket>>>,
     pub tcp_writer: Arc<Mutex<Option<TcpStream>>>,
-    pub pending_toggle: Arc<Mutex<Option<(u32, bool, Instant)>>>,
 }
 
 impl SensorServer {
@@ -35,7 +34,6 @@ impl SensorServer {
             target_client_addr: Arc::new(Mutex::new(None)),
             socket: Arc::new(Mutex::new(None)),
             tcp_writer: Arc::new(Mutex::new(None)),
-            pending_toggle: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -93,7 +91,10 @@ impl SensorServer {
                         return;
                     }
                 };
-                listener.set_nonblocking(false).unwrap();
+                // Keep accept non-blocking so stop() can tear down the
+                // listener promptly and the next protocol can rebind the
+                // same local port.
+                listener.set_nonblocking(true).unwrap();
 
                 while is_running.load(Ordering::SeqCst) {
                     match listener.accept() {
@@ -175,7 +176,6 @@ impl SensorServer {
                     }
 
                     tick_ttl(&mut last_button_time, &mut last_card_time, ttl_duration);
-                    crate::api::check_toggle_timeout();
                 }
 
                 if let Ok(mut guard) = shared_socket.lock() {
@@ -190,7 +190,6 @@ impl SensorServer {
         if let Ok(mut guard) = self.tcp_writer.lock() {
             *guard = None;
         }
-        if let Ok(mut guard) = self.pending_toggle.lock() { *guard = None; }
     }
 
     pub fn send_toggle(&self, frame: ToggleFrame) -> bool {
@@ -208,6 +207,27 @@ impl SensorServer {
             if let Some(socket) = socket_guard.as_ref() { return socket.send_to(&packet, dest).is_ok(); }
         }
         false
+    }
+
+    pub fn send_sync_state(&self, frame: ToggleFrame) -> bool {
+        let has_tcp = self
+            .tcp_writer
+            .lock()
+            .ok()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        if has_tcp {
+            return self.send_toggle(frame);
+        }
+
+        // UDP is intentionally fire-and-forget. Repeating the idempotent
+        // state packet a few times reduces the chance of a single datagram
+        // loss without introducing an acknowledgement protocol.
+        let mut sent = false;
+        for _ in 0..3 {
+            sent |= self.send_toggle(frame);
+        }
+        sent
     }
 
     pub fn send_toggle_to(&self, frame: ToggleFrame, tcp_stream: Option<&mut TcpStream>) -> bool {
@@ -296,7 +316,6 @@ fn handle_tcp_client(
         }
 
         tick_ttl(&mut last_button_time, &mut last_card_time, ttl_duration);
-        crate::api::check_toggle_timeout();
     }
 }
 

@@ -20,7 +20,11 @@ pub struct HandshakePayload {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToggleOpcode { Request = 1, Response = 2 }
+pub enum ToggleOpcode {
+    Request = 1,
+    Response = 2,
+    SyncState = 3,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleResult { None = 0, Done = 1, Already = 2, Fail = 3, Clash = 4 }
@@ -72,7 +76,12 @@ impl ProtocolParser {
 
     pub fn parse_toggle(payload: &[u8]) -> Option<ToggleFrame> {
         if payload.len() < 7 { return None; }
-        let opcode = match payload[0] { 1 => ToggleOpcode::Request, 2 => ToggleOpcode::Response, _ => return None };
+        let opcode = match payload[0] {
+            1 => ToggleOpcode::Request,
+            2 => ToggleOpcode::Response,
+            3 => ToggleOpcode::SyncState,
+            _ => return None,
+        };
         let target = payload[1] != 0;
         let request_id = u32::from_le_bytes([payload[2], payload[3], payload[4], payload[5]]);
         let result = match payload.get(6).copied().unwrap_or(0) {

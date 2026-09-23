@@ -4,7 +4,7 @@ pub use crate::frb_generated::StreamSink;
 use std::sync::{RwLock, LazyLock};
 use std::net::SocketAddr;
 use crate::protocol::{HandshakePayload, ToggleFrame, ToggleOpcode, ToggleResult};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct SensorData {
     pub air: Vec<u8>,
@@ -79,18 +79,16 @@ pub fn handle_handshake(incoming: HandshakePayload) {
     if let Ok(server) = SERVER_INSTANCE.lock() {
         if !server.is_running_status() { return; }
 
+        // Handshake/control traffic remains available while the server is
+        // suspended, but the client is never allowed to change the server's
+        // active state.  Keep the server's own state authoritative here.
         let current_s = server.is_active_status();
-        let new_state = incoming.client_target;
-        if new_state != current_s {
-            server.set_active(new_state);
-            report_to_flutter(vec![0; 6], vec![0; 32], 0, 0, 0, [0u8; 10]);
-        }
 
         let response = HandshakePayload {
             client_current: incoming.client_current,
-            server_current: new_state,
+            server_current: current_s,
             client_target: incoming.client_target,
-            server_target: new_state,
+            server_target: current_s,
         };
         server.send_handshake(response);
     }
@@ -99,18 +97,21 @@ pub fn handle_handshake(incoming: HandshakePayload) {
 pub fn toggle_sync() -> bool {
     match SERVER_INSTANCE.lock() {
         Ok(lock) => {
-            if !lock.is_running_status() {
+            // `is_running` controls the listening socket.  Toggle Sync is a
+            // business operation and is only available while the server is
+            // active; suspend must keep the handshake port alive without
+            // allowing a state-push request to be emitted.
+            if !lock.is_running_status() || !lock.is_active_status() {
                 return false;
             }
             let current_active = lock.is_active_status();
-            let next_state = !current_active;
-
-            if lock.pending_toggle.lock().ok().map(|g| g.is_some()).unwrap_or(true) { return false; }
             let request_id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u32;
-            if let Ok(mut pending) = lock.pending_toggle.lock() { *pending = Some((request_id, next_state, Instant::now() + std::time::Duration::from_millis(500))); }
-            let sent = lock.send_toggle(ToggleFrame { opcode: ToggleOpcode::Request, target: next_state, request_id, result: ToggleResult::None });
-            if !sent { if let Ok(mut pending) = lock.pending_toggle.lock() { *pending = None; } }
-            sent
+            lock.send_sync_state(ToggleFrame {
+                opcode: ToggleOpcode::SyncState,
+                target: current_active,
+                request_id,
+                result: ToggleResult::None,
+            })
         }
         Err(_) => false,
     }
@@ -120,7 +121,7 @@ pub(crate) fn handle_toggle(
     incoming: ToggleFrame,
     udp_socket: Option<&std::net::UdpSocket>,
     source: Option<SocketAddr>,
-    tcp_stream: Option<&mut std::net::TcpStream>,
+    _tcp_stream: Option<&mut std::net::TcpStream>,
 ) {
     let Ok(server) = SERVER_INSTANCE.lock() else { return; };
     if !server.is_running_status() { return; }
@@ -133,43 +134,16 @@ pub(crate) fn handle_toggle(
         }
     }
     match incoming.opcode {
-        ToggleOpcode::Request => {
-            let busy = server.pending_toggle.lock().ok().map(|g| g.is_some()).unwrap_or(true);
-            let result = if busy {
-                    if let Ok(mut pending) = server.pending_toggle.lock() { *pending = None; }
-                    ToggleResult::Clash
-                }
-                else if server.is_active_status() == incoming.target { ToggleResult::Already }
-                else { server.set_active(incoming.target); ToggleResult::Done };
-            let _ = server.send_toggle_to(
-                ToggleFrame {
-                    opcode: ToggleOpcode::Response,
-                    target: incoming.target,
-                    request_id: incoming.request_id,
-                    result,
-                },
-                tcp_stream,
-            );
+        // The server is authoritative for its own active/suspend state.
+        // Client-originated Toggle frames are still accepted at the
+        // handshake layer while suspended, but they must not change the
+        // server state in either direction.
+        ToggleOpcode::SyncState | ToggleOpcode::Request => {
+            let _ = incoming;
         }
         ToggleOpcode::Response => {
-            if let Ok(mut guard) = server.pending_toggle.lock() {
-                if let Some((id, target, _)) = *guard {
-                    if id == incoming.request_id {
-                        if incoming.result == ToggleResult::Done || incoming.result == ToggleResult::Already { server.set_active(target); }
-                        *guard = None;
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn check_toggle_timeout() {
-    if let Ok(server) = SERVER_INSTANCE.lock() {
-        if let Ok(mut guard) = server.pending_toggle.lock() {
-            if let Some((_, _, deadline)) = *guard {
-                if Instant::now() >= deadline { *guard = None; }
-            }
+            // Kept as a parser compatibility branch for older peers. New
+            // peers never wait for or emit response packets.
         }
     }
 }

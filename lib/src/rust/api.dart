@@ -8,7 +8,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'protocol.dart';
 
-// These functions are ignored because they are not marked as `pub`: `check_toggle_timeout`, `handle_toggle`
+// These functions are ignored because they are not marked as `pub`: `handle_toggle`
 
 Stream<SensorData> createSensorStream() =>
     RustLib.instance.api.crateApiCreateSensorStream();

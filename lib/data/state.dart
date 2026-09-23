@@ -368,7 +368,7 @@ class ServerState extends ChangeNotifier {
   }
 
   Future<bool> toggleSync() async {
-    if (_isTransitioning || !_isRunning) return true;
+    if (_isTransitioning || !_isRunning) return false;
     if (_targetIp.trim().isEmpty || _targetPort < 1 || _targetPort > 65535) {
       _showTipsSignal = true;
       notifyListeners();
@@ -385,19 +385,11 @@ class ServerState extends ChangeNotifier {
       return false;
     }
 
-    Timer(const Duration(milliseconds: 500), () {
-      _isTransitioning = false;
-      if (!_isActivated) {
-        _failCount++;
-        if (_failCount >= 5) {
-          _failCount = 0;
-          _showTipsSignal = true;
-        }
-      } else {
-        _failCount = 0;
-      }
-      notifyListeners();
-    });
+    // SyncState is fire-and-forget. The native layer reports only whether the
+    // packet was accepted by the local socket; there is no peer ACK or TTL
+    // rollback to wait for.
+    _isTransitioning = false;
+    notifyListeners();
     return true;
   }
 }

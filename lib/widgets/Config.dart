@@ -255,21 +255,16 @@ class _HeaderConfigState extends State<HeaderConfig> {
         }
         return KeyEventResult.ignored;
       },
-      child: GestureDetector(
-        onTap: () {
-          _indicatorFocusNode.requestFocus();
-          _handleTap(state);
-        },
-        onLongPress: () => _handleLongPress(state),
-        child: MouseRegion(
-          cursor: SystemMouseCursors.basic,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(18),
-            onTap: () {
-              _indicatorFocusNode.requestFocus();
-              _handleTap(state);
-            },
-            child: Container(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.basic,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () {
+            _indicatorFocusNode.requestFocus();
+            _handleTap(state);
+          },
+          onLongPress: () => _handleLongPress(state),
+          child: Container(
               width: 36,
               height: 36,
               decoration: BoxDecoration(
@@ -404,7 +399,6 @@ class _HeaderConfigState extends State<HeaderConfig> {
                   color: isDisabled ? disabledColor : activeColor,
                 ),
               ),
-            ),
           ),
         ),
       ),
