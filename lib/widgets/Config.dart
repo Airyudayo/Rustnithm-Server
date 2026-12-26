@@ -301,7 +301,6 @@ class _HeaderConfigState extends State<HeaderConfig> {
             ),
           ),
         ),
-      ),
     );
   }
 
@@ -402,6 +401,7 @@ class _HeaderConfigState extends State<HeaderConfig> {
           ),
         ),
       ),
+            ),
     );
   }
 
