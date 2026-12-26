@@ -1,0 +1,86 @@
+name: Build Windows (CLI)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cli-autostart
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.38.5
+          cache: true
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.toml') }}
+
+      - name: Install flutter_rust_bridge_codegen 2.12.0
+        shell: pwsh
+        run: |
+          $ver = "2.12.0"
+          $url = "https://github.com/fzyzcjy/flutter_rust_bridge/releases/download/v$ver/flutter_rust_bridge_codegen-x86_64-pc-windows-msvc.zip"
+          $out = "$env:RUNNER_TEMP\frb.zip"
+          $dest = "$env:RUNNER_TEMP\frb"
+          try {
+            Write-Host "Downloading prebuilt FRB codegen v$ver..."
+            Invoke-WebRequest -Uri $url -OutFile $out -ErrorAction Stop
+            Expand-Archive -Path $out -DestinationPath $dest -Force
+            $bin = Get-ChildItem -Path $dest -Recurse -Filter "flutter_rust_bridge_codegen.exe" | Select-Object -First 1
+            if (-not $bin) { throw "Binary not found in archive" }
+            $bin.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            Write-Host "Installed prebuilt FRB codegen from $($bin.FullName)"
+          } catch {
+            Write-Host "Prebuilt download failed ($_); building via cargo install..."
+            cargo install flutter_rust_bridge_codegen --version $ver --locked
+          }
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Generate FRB bindings
+        run: flutter_rust_bridge_codegen generate
+
+      - name: Build Rust native DLL
+        working-directory: native
+        run: cargo build --release
+
+      - name: Copy native DLL to project root
+        shell: pwsh
+        run: |
+          Copy-Item -Path "native\target\release\rustnithm_native.dll" -Destination ".\rustnithm_native.dll" -Force
+
+      - name: Build Flutter Windows release
+        run: flutter build windows --release
+
+      - name: Bundle native DLL next to executable
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          Copy-Item -Path "native\target\release\rustnithm_native.dll" -Destination "$releaseDir\rustnithm_native.dll" -Force
+          Get-ChildItem -Path $releaseDir | Select-Object Name, Length
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustnithm-Server-CLI-Windows
+          path: build/windows/x64/runner/Release
+          if-no-files-found: error
