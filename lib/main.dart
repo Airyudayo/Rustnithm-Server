@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
@@ -77,16 +78,174 @@ class ThemeController extends ChangeNotifier {
   }
 }
 
-void main() async {
+class CliOptions {
+  final int? port;
+  final String? connectMode;
+  final String? targetIp;
+  final int? targetPort;
+  final String? ledSource;
+  final bool autoStart;
+  final bool minimize;
+
+  const CliOptions({
+    this.port,
+    this.connectMode,
+    this.targetIp,
+    this.targetPort,
+    this.ledSource,
+    this.autoStart = false,
+    this.minimize = false,
+  });
+
+  static CliOptions parse(List<String> args) {
+    int? port;
+    String? connectMode;
+    String? targetIp;
+    int? targetPort;
+    String? ledSource;
+    bool autoStart = false;
+    bool minimize = false;
+
+    String? nextValue(int i) => i + 1 < args.length ? args[i + 1] : null;
+
+    int? parsePort(String? raw) {
+      if (raw == null) return null;
+      final value = int.tryParse(raw.trim());
+      if (value == null || value < 1 || value > 65535) return null;
+      return value;
+    }
+
+    String? parseIpv4(String? raw) {
+      if (raw == null) return null;
+      final trimmed = raw.trim();
+      final parsed = InternetAddress.tryParse(trimmed);
+      return parsed?.type == InternetAddressType.IPv4 ? trimmed : null;
+    }
+
+    String? parseProtocol(String? raw) {
+      if (raw == null) return null;
+      switch (raw.trim().toLowerCase()) {
+        case 'tcp':
+          return 'TCP';
+        case 'udp':
+          return 'UDP';
+        default:
+          return null;
+      }
+    }
+
+    String? parseLedSource(String? raw) {
+      if (raw == null) return null;
+      switch (raw.trim().toLowerCase()) {
+        case 'game':
+          return 'Game';
+        case 'preset':
+        case 'present':
+          return 'Present';
+        default:
+          return null;
+      }
+    }
+
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i].trim();
+      if (arg.isEmpty) continue;
+
+      final eqIdx = arg.indexOf('=');
+      final key = (eqIdx >= 0 ? arg.substring(0, eqIdx) : arg).toLowerCase();
+      final inlineVal = eqIdx >= 0 ? arg.substring(eqIdx + 1) : null;
+
+      switch (key) {
+        case '--tcp':
+          connectMode = 'TCP';
+          break;
+        case '--udp':
+          connectMode = 'UDP';
+          break;
+        case '--protocol':
+        case '--mode':
+          final raw = inlineVal ?? nextValue(i);
+          if (inlineVal == null && raw != null) i++;
+          final parsed = parseProtocol(raw);
+          if (parsed != null) connectMode = parsed;
+          break;
+        case '--port':
+        case '-p':
+          final raw = inlineVal ?? nextValue(i);
+          if (inlineVal == null && raw != null) i++;
+          final parsed = parsePort(raw);
+          if (parsed != null) port = parsed;
+          break;
+        case '--target-ip':
+          final raw = inlineVal ?? nextValue(i);
+          if (inlineVal == null && raw != null) i++;
+          final parsed = parseIpv4(raw);
+          if (parsed != null) targetIp = parsed;
+          break;
+        case '--target-port':
+          final raw = inlineVal ?? nextValue(i);
+          if (inlineVal == null && raw != null) i++;
+          final parsed = parsePort(raw);
+          if (parsed != null) targetPort = parsed;
+          break;
+        case '--led-source':
+        case '--led':
+          final raw = inlineVal ?? nextValue(i);
+          if (inlineVal == null && raw != null) i++;
+          final parsed = parseLedSource(raw);
+          if (parsed != null) ledSource = parsed;
+          break;
+        case '--autostart':
+        case '--auto-start':
+        case '--activate':
+          autoStart = true;
+          break;
+        case '--minimize':
+        case '--minimized':
+          minimize = true;
+          break;
+      }
+    }
+
+    return CliOptions(
+      port: port,
+      connectMode: connectMode,
+      targetIp: targetIp,
+      targetPort: targetPort,
+      ledSource: ledSource,
+      autoStart: autoStart,
+      minimize: minimize,
+    );
+  }
+}
+
+void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  final cli = CliOptions.parse(args);
   final configIo = ServerIO();
-  final appConfig = await configIo.loadConfig();
+  final baseConfig = await configIo.loadConfig();
+  final appConfig = AppConfig(
+    port: cli.port ?? baseConfig.port,
+    targetIp: cli.targetIp ?? baseConfig.targetIp,
+    targetPort: cli.targetPort ?? baseConfig.targetPort,
+    ledSource: cli.ledSource ?? baseConfig.ledSource,
+    themeMode: baseConfig.themeMode,
+    connectMode: cli.connectMode ?? baseConfig.connectMode,
+    ledPollFrequency: baseConfig.ledPollFrequency,
+    ledSendFrequency: baseConfig.ledSendFrequency,
+    gameLedGamma: baseConfig.gameLedGamma,
+  );
   await RustLib.init();
 
   if (Platform.isWindows) {
     await Window.initialize();
     await windowManager.ensureInitialized();
+  }
+
+  final serverState = ServerState(initialConfig: appConfig, io: configIo);
+  if (cli.autoStart) {
+    unawaited(serverState.toggleServer());
   }
 
   if (Platform.isWindows) {
@@ -110,16 +269,18 @@ void main() async {
               brightness == Brightness.dark);
       await Window.setEffect(effect: WindowEffect.tabbed, dark: isDark);
       await windowManager.show();
-      await windowManager.focus();
+      if (cli.minimize) {
+        await windowManager.minimize();
+      } else {
+        await windowManager.focus();
+      }
     });
   }
 
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(
-          create: (_) => ServerState(initialConfig: appConfig, io: configIo),
-        ),
+        ChangeNotifierProvider.value(value: serverState),
         ChangeNotifierProvider(
           create: (_) =>
               ThemeController(initialConfig: appConfig, io: configIo),
